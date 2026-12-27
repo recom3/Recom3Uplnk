@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -26,14 +26,13 @@ namespace Recom3Uplnk
 
         static void writePoint(StreamWriter fd, Track t, TrackPoint pt)
         {
-            NumberFormatInfo nfi = new NumberFormatInfo();
-            nfi.NumberDecimalSeparator = ".";
-            fd.Write("      <trkpt lat=\"{0}\" lon=\"{1}\">\n", 
-                pt.lat.ToString("N6", CultureInfo.GetCultureInfo("en-GB")), 
+            fd.Write("      <trkpt lat=\"{0}\" lon=\"{1}\">\n",
+                pt.lat.ToString("N6", CultureInfo.GetCultureInfo("en-GB")),
                 pt.lon.ToString("N6", CultureInfo.GetCultureInfo("en-GB")));
             fd.Write("        <ele>{0}</ele>\n", pt.alt);
-            fd.Write("        <name>{0} km/h</name>\n", pt.speed.ToString("N1", CultureInfo.GetCultureInfo("en-GB")));
-            fd.Write("        <time>{0:0000}-{1:00}-{2:00}T{3:00}:{4:00}:{5:00}Z</time>\n", t.year, t.month, t.day, pt.hour, pt.min, pt.sec);
+
+            DateTime time = pt.UtcTime ?? new DateTime(t.year, t.month, t.day, pt.hour, pt.min, pt.sec);
+            fd.Write("        <time>{0}</time>\n", time.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture));
             fd.Write("      </trkpt>\n");
         }
 
@@ -67,61 +66,5 @@ namespace Recom3Uplnk
                 fd.Flush();
             }
 	    }
-
-        public static List<Track> writeFile2(String filename, List<Track> tracks)// throws IOException
-        {
-            String fName = Path.GetFileName(filename);
-            String fNameWithPath;
-            List<Track> outTracks = new List<Track>();
-
-            int limitCounter = 0;
-            int counter = 0;
-            foreach (Track t in tracks)
-            {
-                if (t.points.Count >= 10)
-                {
-                    if(limitCounter>0 && counter>=limitCounter)
-                    {
-                        break;
-                    }
-                    if (counter > 0)
-                    {
-                        fName = $"{Path.GetFileNameWithoutExtension(filename)}_{t.num:D3}{Path.GetExtension(filename)}";
-                    }
-                    t.fileName = fName;
-
-                    Track outT = new Track(t.month,t.day,t.year,t.num);
-                    outT.points = t.points;
-                    outT.fileName = t.fileName;
-                    outT.trackInfo = t.trackInfo;
-                    outT.trackInfo.fileName = t.fileName;
-                    outTracks.Add(outT);
-
-                    fNameWithPath = Path.GetDirectoryName(filename) + "\\" + fName;
-                    using (StreamWriter fd = new StreamWriter(fNameWithPath))
-                    {
-                        writeFileHeader(fd);
-
-                        writeTrackHeader(fd, t);
-
-                        foreach (TrackPoint pt in t.points)
-                            writePoint(fd, t, pt);
-
-                        writeTrackFooter(fd);
-
-                        writeFileFooter(fd);
-
-                        fd.Flush();
-
-                        counter++;
-                    }
-                }
-                else
-                {
-                    Console.WriteLine(String.Format("Track {0} with {1} points", t.num,t.points.Count));
-                }
-            }
-            return outTracks;
-        }
     }
 }
