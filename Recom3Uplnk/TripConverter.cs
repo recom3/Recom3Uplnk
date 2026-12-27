@@ -1,4 +1,4 @@
-﻿// Include namespace system
+// Include namespace system
 using System;
 using System.Collections.Generic;
 
@@ -17,6 +17,7 @@ namespace Recom3Uplnk
         public int hour;
         public int min;
         public int sec;
+        public DateTime? UtcTime;
         public TrackPoint(double lat, double lon, int alt, double speed, int hour, int min, int sec)
         {
             this.lat = lat;
@@ -117,6 +118,9 @@ namespace Recom3Uplnk
                 this.maxVert = Math.Max(this.maxVert, this.trackVert);
                 this.trackVert = 0;
 
+                maxSpeed = 0;
+                minAlt = 9999;
+                maxAlt = -9999;
                 this.totDist = 0;
                 this.totDiff = 0;
                 this.totVert = 0;
@@ -154,9 +158,6 @@ namespace Recom3Uplnk
             // Who the hell uses signed bytes, anyway?
             if ((b[offset] & 128) != 0)
             {
-                byte b1 = b[offset];
-                byte b2 = b[offset + 1];
-                int result = (((int)b[offset]) & 0x127) * 256 + (((int)b[offset + 1]) & 255);
 
                 byte[] temp_arr = new byte[2];
                 Array.Copy(b, offset, temp_arr, 0, 2);
@@ -172,6 +173,12 @@ namespace Recom3Uplnk
         }
         public static List<Track> parseFile(String filename, ref TrackInfo trackInfo)
         {
+            using (var input = File.OpenRead(filename))
+                return Parse(input, trackInfo);
+        }
+
+        private static List<Track> Parse(Stream input, TrackInfo trackInfo)
+        {
             int mode = 2;
             int offset = 0;
             int[] lenHeader = { 14, 9, 13 };
@@ -180,11 +187,10 @@ namespace Recom3Uplnk
             var tracks = new List<Track>();
             //var inputFile = new File(filename);
             //var input = new FileStream(inputFile);
-            var input = File.OpenRead(filename);
             byte[] header = new byte[9];
             if (input.Read(header, 0, header.Length) != 9)
             {
-                throw new Exception("Error reading header;");
+                throw new InvalidDataException("Error reading header;");
             }
 
             if(header[0] == 0x0d)
@@ -196,7 +202,7 @@ namespace Recom3Uplnk
                 byte[] headerRest = new byte[lenHeader[mode-1] - lenHeader[2-1]];
                 if (input.Read(headerRest, 0, headerRest.Length) != headerRest.Length)
                 {
-                    throw new Exception("Error reading header mode 1;");
+                    throw new InvalidDataException("Error reading header mode 1;");
                 }
             }
             else if (header[0] == 0x0c)
@@ -208,7 +214,7 @@ namespace Recom3Uplnk
                 byte[] headerRest = new byte[lenHeader[mode - 1] - lenHeader[2 - 1]];
                 if (input.Read(headerRest, 0, headerRest.Length) != headerRest.Length)
                 {
-                    throw new Exception("Error reading header mode 3;");
+                    throw new InvalidDataException("Error reading header mode 3;");
                 }
             }
             byte[] log_entry = new byte[lenEntry[mode-1]];
@@ -236,7 +242,8 @@ namespace Recom3Uplnk
             do
             {
                 len = input.Read(log_entry, 0, log_entry.Length);
-                if (len != lenEntry[mode-1])
+                if (len > 0 && len != log_entry.Length) throw new InvalidDataException("Incomplete RIB record.");
+                if (len == 0)
                 {
                     break;
                 }
@@ -247,7 +254,6 @@ namespace Recom3Uplnk
                     int month;
                     int year;
                     n_track++;
-                    Console.WriteLine("Reading track " + n_track.ToString());
                     year = 2000 + (log_entry[0] & 127);
                     month = log_entry[1];
                     day = log_entry[2];
@@ -261,6 +267,7 @@ namespace Recom3Uplnk
                         tracks[tracks.Count - 2].trackInfo = new TrackInfo(trackInfo);
                     }
                     trackInfo.resetTrackCounters();
+                    ptPrev = null;
 
                     //Smooth vert
                     indexPoint = 0;
@@ -276,7 +283,6 @@ namespace Recom3Uplnk
                     int month;
                     int year;
                     n_track++;
-                    Console.WriteLine("Reading track " + n_track.ToString());
                     year = 2000 + (log_entry[0] & 127);
                     month = log_entry[1];
                     day = log_entry[2];
@@ -290,6 +296,7 @@ namespace Recom3Uplnk
                         tracks[tracks.Count - 2].trackInfo = new TrackInfo(trackInfo);
                     }
                     trackInfo.resetTrackCounters();
+                    ptPrev = null;
 
                     //Smooth vert
                     indexPoint = 0;
@@ -305,7 +312,6 @@ namespace Recom3Uplnk
                     int month;
                     int year;
                     n_track++;
-                    Console.WriteLine("Reading track " + n_track.ToString());
                     year = 2000 + (log_entry[0] & 127);
                     month = log_entry[1];
                     day = log_entry[2];
@@ -324,11 +330,6 @@ namespace Recom3Uplnk
                         TimeSpan difference = time1 - time2;
                         double secondsDifference = difference.TotalSeconds;
 
-                        string formatted = $"Current: {time1.Hours:D2}:{time1.Minutes:D2}:{time1.Seconds:D2}";
-                        Console.WriteLine(formatted);
-                        formatted = $"Previous: {time2.Hours:D2}:{time2.Minutes:D2}:{time2.Seconds:D2}";
-                        Console.WriteLine(formatted);
-                        Console.WriteLine($"Diff: {secondsDifference:F2}");
 
                         if(secondsDifference<=10)
                         {
@@ -351,6 +352,7 @@ namespace Recom3Uplnk
                             tracks[tracks.Count - 2].trackInfo = new TrackInfo(trackInfo);
                         }
                         trackInfo.resetTrackCounters();
+                        ptPrev = null;
 
                         //Smooth vert
                         indexPoint = 0;
@@ -361,6 +363,7 @@ namespace Recom3Uplnk
                     }
                 }
 
+                DateTime? utc = null;
                 int hour;
                 int min;
                 int sec;
@@ -391,6 +394,7 @@ namespace Recom3Uplnk
                         tracks[tracks.Count - 1] = curTrack;
                     }
 
+                    utc = dt;
                     hour = dt.Hour;
                     min = dt.Minute;
                     sec = dt.Second;
@@ -401,24 +405,13 @@ namespace Recom3Uplnk
                 speed = FlightConverter.decodeHalfword(log_entry, 11 + offset) * 0.1F;
                 alt = FlightConverter.decodeHalfword(log_entry, 13 + offset);
 
-                byte[] temp_barr = new byte[4];
-                Array.Copy(log_entry, 13 + offset, temp_barr, 0, temp_barr.Length);
-                string s = BitConverter.ToString(temp_barr).Replace("-", " ");
-                Console.WriteLine("{0}", s);
-
-                if (alt > 4000)
-                {
-                    Console.WriteLine("Pt={0};Alt={1};hour={2}", indexPoint, alt, hour);
-                }
-
-                int temp_maybe = log_entry[17 + offset];// - 40;
-
                 trackInfo.maxSpeed = Math.Max(speed, trackInfo.maxSpeed);
 
                 TrackPoint pt = new TrackPoint(lat, lon, alt, speed, hour, min, sec);
+                pt.UtcTime = utc;
                 if (curTrack == null)
                 {
-                    throw new Exception("No current track - malformed file?");
+                    throw new InvalidDataException("No current track - malformed file?");
                 }
 
                 //Prev point
@@ -458,7 +451,7 @@ namespace Recom3Uplnk
                 //Smooth vertical altitude
                 //---------------------------------------------------------------------------------
                 lstPointCache.Add(pt);
-                
+
                 if(lstPointCache.Count>lenLstCache)
                 {
                     if(indexPoint%lenLstCache==0)
@@ -485,7 +478,6 @@ namespace Recom3Uplnk
                 indexPoint++;
             } while (len == lenEntry[mode - 1]);
 
-            double kmhAvgSpeed = trackInfo.totDist / trackInfo.totDiff * 3600.0d / 1000.0d;
             trackInfo.maxDist = Math.Max(trackInfo.maxDist, trackInfo.trackDist);
             trackInfo.maxVert = Math.Max(trackInfo.maxVert, trackInfo.trackVert);
 
@@ -500,52 +492,11 @@ namespace Recom3Uplnk
             }
         }
 
-        public static TrackInfo MainTripConv(String[] args)
-        {
-            TrackInfo trackInfo = new TrackInfo();
-
-            Console.WriteLine("\nRIB to GPX converter, version 0.1");
-            Console.WriteLine("This program is extremely beta - please be gentle");
-            if (args.Length == 0)
-            {
-                Console.WriteLine("Usage: FlightConverter.jar <rib file> [more rib files...]");
-                Environment.Exit(-1);
-            }
-            foreach (String inFile in args)
-            {
-                Console.WriteLine();
-                Console.WriteLine("Reading " + inFile);
-                List<Track> tracks = null;
-                try
-                {
-                    tracks = FlightConverter.parseFile(inFile, ref trackInfo);
-                }
-                catch (Exception e)
-                {
-                    //e.printStackTrace();
-                    Console.Write(e.Message);
-                }
-                if (tracks != null)
-                {
-                    var outFile = inFile + ".gpx";
-                    Console.WriteLine("Writing " + outFile);
-                    //XMLOutput.writeFile(outFile, tracks);
-                }
-                else
-                {
-                    Console.WriteLine("No tracks found in " + inFile);
-                }
-            }
-            Console.WriteLine("Done");
-
-            return trackInfo;
-        }
-
         public static DateTime UnixTimeStampToDateTime(double unixTimeStamp)
         {
             // Unix timestamp is seconds past epoch
             DateTime dateTime = new DateTime(1970, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc);
-            dateTime = dateTime.AddSeconds(unixTimeStamp).ToLocalTime();
+            dateTime = dateTime.AddSeconds(unixTimeStamp);
             return dateTime;
         }
     }

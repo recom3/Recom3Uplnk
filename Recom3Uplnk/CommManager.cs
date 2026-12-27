@@ -1,111 +1,99 @@
-﻿using Newtonsoft.Json;
-using Recom3Uplnk.Model;
+using Newtonsoft.Json;
 using System;
-using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
-using System.Linq;
-using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Threading.Tasks;
 
 namespace Recom3Uplnk
 {
-    class CommManager
+    internal sealed class CommManager : IDisposable
     {
-        private const string URL_CERT = "http://localhost:51192/api/";
-        private const string URL_PRO = "https://www.recom3.com/api/";
+        private readonly HttpClient client;
+        internal string Account { get; private set; }
 
-        public const string URL = URL_PRO;
-
-        public const string URL_BASE = "https://www.recom3.com/";
-
-        public String doPost(String userName, String password, ref UserData userData)
+        internal CommManager(HttpMessageHandler handler = null)
         {
-            var httpWebRequest = (HttpWebRequest)WebRequest.Create(URL + "login");
-
-            String query = String.Format("email={0}&password={1}", userName, password);
-            httpWebRequest.ContentType = "application/json";
-            httpWebRequest.Method = "POST";
-
-            using (var streamWriter = new StreamWriter(httpWebRequest.GetRequestStream()))
+            client = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
             {
-                string json = "{\"email\":\"" + userName + "\"," +
-                              "\"password\":\"" + password + "\"}";
+                BaseAddress = new Uri("https://www.recom3.com/api/"),
+                Timeout = TimeSpan.FromSeconds(90)
+            };
+        }
 
-                //streamWriter.Write(json);
-                streamWriter.Write(query);
-            }
+        private sealed class Reply
+        {
+            public string access_token { get; set; }
+            public long id_trip { get; set; }
+        }
 
-            try
+        private async Task<Reply> Post(string path, HttpContent data)
+        {
+            using (data)
+            using (var response = await client.PostAsync(path, data).ConfigureAwait(false))
             {
-                var httpResponse = (HttpWebResponse)httpWebRequest.GetResponse();
-                using (var streamReader = new StreamReader(httpResponse.GetResponseStream()))
-                {
-                    var result = streamReader.ReadToEnd();
-                    userData = JsonConvert.DeserializeObject<UserData>(result);
-                    //return result;
-                    return userData.access_token;
-                }
-            }
-            catch(Exception ex)
-            {
-                return "";
+                response.EnsureSuccessStatusCode();
+                return JsonConvert.DeserializeObject<Reply>(await response.Content.ReadAsStringAsync().ConfigureAwait(false))
+                    ?? throw new InvalidDataException("Missing response.");
             }
         }
 
-        public UserData Me(String secret)
+        internal async Task Login(string email, string password)
         {
-            UserData userData = null;
-
-            var httpWebRequest = (HttpWebRequest)WebRequest.Create("https://www.recom3.com/api/me");
-
-            //httpWebRequest.Method = "POST";
-
-            httpWebRequest.PreAuthenticate = true;
-            httpWebRequest.Headers.Add("Authorization", "Bearer " + secret);
-            httpWebRequest.Accept = "application/json";
-
-            try
+            Logout();
+            var reply = await Post("login", new FormUrlEncodedContent(new[]
             {
-                var httpResponse = (HttpWebResponse)httpWebRequest.GetResponse();
-                using (var streamReader = new StreamReader(httpResponse.GetResponseStream()))
-                {
-                    var result = streamReader.ReadToEnd();
-                    userData = JsonConvert.DeserializeObject<UserData>(result);
-                    return userData;
-                }
-            }
-            catch (Exception ex)
-            {
-                return userData;
-            }
+                new System.Collections.Generic.KeyValuePair<string,string>("email", email.Trim()),
+                new System.Collections.Generic.KeyValuePair<string,string>("password", password)
+            })).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(reply.access_token)) throw new InvalidDataException("Login failed.");
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", reply.access_token);
+            Account = email.Trim().ToLowerInvariant();
         }
 
-        public UnitClass MeUnits(String secret)
+        internal void Logout()
         {
-            UnitClass userData = null;
-
-            var httpWebRequest = (HttpWebRequest)WebRequest.Create("https://www.recom3.com/api/reconnunitss");
-
-            httpWebRequest.PreAuthenticate = true;
-            httpWebRequest.Headers.Add("Authorization", "Bearer " + secret);
-            httpWebRequest.Accept = "application/json";
-
-            try
-            {
-                var httpResponse = (HttpWebResponse)httpWebRequest.GetResponse();
-                using (var streamReader = new StreamReader(httpResponse.GetResponseStream()))
-                {
-                    var result = streamReader.ReadToEnd();
-                    userData = JsonConvert.DeserializeObject<UnitClass>(result);
-                    return userData;
-                }
-            }
-            catch (Exception ex)
-            {
-                return userData;
-            }
+            client.DefaultRequestHeaders.Authorization = null;
+            Account = null;
         }
 
+        internal async Task Upload(string unit, string path, FlightConverter.TrackInfo info)
+        {
+            if (Account == null) throw new InvalidOperationException();
+            string receipt = path + "." + FileManager.Digest(Encoding.UTF8.GetBytes(Account));
+            if (File.Exists(receipt + ".sent")) return;
+            string pending = receipt + ".pending";
+            long id;
+            if (File.Exists(pending))
+                id = long.Parse(File.ReadAllText(pending), CultureInfo.InvariantCulture);
+            else
+            {
+                var reply = await Post("metripsupdate", new StringContent(
+                    JsonConvert.SerializeObject(info), Encoding.UTF8, "application/json")).ConfigureAwait(false);
+                id = reply.id_trip;
+                if (id <= 0) throw new InvalidDataException("Missing trip ID.");
+                File.WriteAllText(pending, id.ToString(CultureInfo.InvariantCulture));
+            }
+            string name = id.ToString(CultureInfo.InvariantCulture) + "_" + Path.GetFileName(path);
+            using (var data = new MultipartFormDataContent())
+            {
+                data.Add(new StringContent(unit), "unit");
+                data.Add(new StringContent(name), "name");
+                var file = new StreamContent(File.OpenRead(path));
+                file.Headers.ContentType = new MediaTypeHeaderValue("application/gpx+xml");
+                data.Add(file, "file", name);
+                using (var response = await client.PostAsync("metripsupdatebin", data).ConfigureAwait(false))
+                {
+                    response.EnsureSuccessStatusCode();
+                    if (response.Content.Headers.ContentType?.MediaType == "text/html")
+                        throw new InvalidDataException("Unexpected upload response.");
+                }
+            }
+            File.Move(pending, receipt + ".sent");
+        }
+
+        public void Dispose() { client.Dispose(); }
     }
 }
